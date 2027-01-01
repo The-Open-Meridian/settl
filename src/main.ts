@@ -18,8 +18,10 @@ import {
   deleteGroup,
   getActiveGroup,
   getState,
+  loadDemoGroup,
   removeExpense,
   removeMember,
+  saveMyProfile,
   selectGroup,
   setTab,
   subscribe,
@@ -156,11 +158,11 @@ let expIncluded = new Set<string>();
 let expCustomSplits: Record<string, string> = {};
 let receiptItems: ReceiptLineItem[] = [];
 
-// Standalone Quick Pay-Link builder state
-let qpPa = 'priya@oksbi';
-let qpPn = 'Priya Sharma';
-let qpAm = '500';
-let qpTn = 'Dinner share';
+// Standalone Quick Pay-Link builder state (blank by default, remembers user's real UPI ID locally)
+let qpPa = getState().myUpi || '';
+let qpPn = getState().myName || '';
+let qpAm = '';
+let qpTn = '';
 
 function applyTheme() {
   const th = getState().theme;
@@ -191,9 +193,96 @@ function attachHandleHelper(input: HTMLInputElement, stripEl: HTMLElement) {
   });
 }
 
+function renderEmptyOnboarding(host: HTMLElement) {
+  const st = getState();
+  host.innerHTML = `
+    <div style="max-width:620px;margin:16px auto;display:flex;flex-direction:column;gap:16px">
+      <section class="panel" style="padding:26px">
+        <div>
+          <h1 style="margin:0 0 6px;font-size:1.55rem;letter-spacing:-0.025em">Start a Split in 5 Seconds.</h1>
+          <p style="margin:0;color:var(--text-secondary);font-size:0.92rem">
+            No login, no daily limits, no ads. Split trips, dinners, or flatmate bills and settle up via any UPI app.
+          </p>
+        </div>
+
+        <div class="handle-strip">
+          ${['Friday Dinner', 'Weekend Trip', 'Flatmates', 'Office Lunch', 'Movie & Snacks']
+            .map((t) => `<button type="button" class="pill" data-ob-preset="${esc(t)}">${esc(t)}</button>`)
+            .join('')}
+        </div>
+
+        <form id="ob-form" style="display:flex;flex-direction:column;gap:12px">
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;display:block;margin-bottom:4px">Trip or Bill Name</label>
+            <input class="input" name="groupName" id="ob-name" placeholder="e.g. Goa Trip, Friday Dinner, Flat 402" required />
+          </div>
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;display:block;margin-bottom:4px">People (comma-separated, first person is you)</label>
+            <input class="input" name="people" id="ob-people" placeholder="e.g. Abhi, Rahul, Priya, Sneha" required />
+          </div>
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;display:block;margin-bottom:4px">Your UPI ID (optional, saved locally for future splits)</label>
+            <input class="input mono" name="myUpi" id="ob-upi" value="${esc(st.myUpi)}" placeholder="yourname@oksbi" />
+            <div class="handle-strip" data-el="ob-handles" style="margin-top:6px"></div>
+          </div>
+          <div class="row" style="margin-top:4px">
+            <button class="btn btn-primary" type="submit" style="flex:1">Start Splitting →</button>
+            <button class="btn" type="button" data-action="load-demo">Try Sample Trip</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  `;
+
+  const obUpi = host.querySelector<HTMLInputElement>('#ob-upi')!;
+  const obHandles = host.querySelector<HTMLElement>('[data-el="ob-handles"]')!;
+  attachHandleHelper(obUpi, obHandles);
+
+  host.querySelectorAll<HTMLElement>('[data-ob-preset]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const inp = host.querySelector<HTMLInputElement>('#ob-name');
+      if (inp) inp.value = b.dataset.obPreset!;
+      host.querySelector<HTMLInputElement>('#ob-people')?.focus();
+    }),
+  );
+
+  host.querySelector('[data-action="load-demo"]')?.addEventListener('click', () => loadDemoGroup());
+
+  host.querySelector('#ob-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const groupName = String(fd.get('groupName') || '').trim();
+    const rawPeople = String(fd.get('people') || '');
+    const myUpi = extractVpaFromInput(String(fd.get('myUpi') || '').trim());
+    const names = rawPeople
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (names.length < 2) {
+      showToast('Enter at least 2 names separated by commas');
+      return;
+    }
+    if (myUpi) saveMyProfile(names[0], myUpi);
+    else saveMyProfile(names[0], st.myUpi);
+    qpPn = names[0];
+    if (myUpi) qpPa = myUpi;
+
+    const members = names.map((n, idx) => ({
+      id: `m${idx + 1}`,
+      name: n,
+      upi: idx === 0 && myUpi ? myUpi : undefined,
+    }));
+    createGroup(groupName, 'INR', members);
+  });
+}
+
 function renderSplitTab(host: HTMLElement) {
   const st = getState();
   const group = getActiveGroup();
+  if (!group) {
+    renderEmptyOnboarding(host);
+    return;
+  }
   const balances = computeBalances(group);
   const transfers = computeMinTransfers(balances);
   const total = getTotalSpend(group);
@@ -249,7 +338,7 @@ function renderSplitTab(host: HTMLElement) {
         <button class="btn btn-sm" data-action="export-csv">CSV</button>
         <button class="btn btn-sm" data-action="copy-wa">WhatsApp Summary</button>
         <button class="btn btn-primary btn-sm" data-action="share-url">Share Trip Link</button>
-        ${st.groups.length > 1 ? `<button class="btn btn-sm" data-action="del-group" title="Delete group">×</button>` : ''}
+        <button class="btn btn-sm" data-action="del-group" title="Delete group">×</button>
       </div>
     </div>
 
@@ -767,16 +856,22 @@ function renderPayLinkTab(host: HTMLElement) {
   attachHandleHelper(paIn, handlesEl);
 
   const refreshQr = async () => {
-    const uri = buildUpiUri({ pa: qpPa || 'demo@upi', pn: qpPn || 'Payee', am: Number(qpAm) > 0 ? Number(qpAm) : undefined, tn: qpTn });
-    const qr = await renderUpiQrDataUrl(uri, 280);
+    const hasVpa = isValidUpiId(qpPa);
     const img = host.querySelector<HTMLImageElement>('[data-el="qp-img"]');
-    if (img) img.src = qr;
+    if (hasVpa) {
+      const uri = buildUpiUri({ pa: qpPa, pn: qpPn || 'Payee', am: Number(qpAm) > 0 ? Number(qpAm) : undefined, tn: qpTn });
+      const qr = await renderUpiQrDataUrl(uri, 280);
+      if (img) { img.src = qr; img.style.opacity = '1'; }
+    } else if (img) {
+      img.removeAttribute('src');
+      img.style.opacity = '0.2';
+    }
     const t = host.querySelector('[data-el="qp-title"]');
-    if (t) t.textContent = qpPn || 'Payee';
+    if (t) t.textContent = qpPn || 'Enter your name';
     const a = host.querySelector('[data-el="qp-amt"]');
     if (a) a.textContent = Number(qpAm) > 0 ? formatMoney(Number(qpAm), 'INR') : 'Any Amount';
     const v = host.querySelector('[data-el="qp-vpa"]');
-    if (v) v.textContent = qpPa;
+    if (v) v.textContent = qpPa || 'Enter your UPI ID on the left';
     const n = host.querySelector('[data-el="qp-note"]');
     if (n) n.textContent = qpTn;
   };

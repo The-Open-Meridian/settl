@@ -43,7 +43,19 @@ async function main() {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
     await page.goto(URL, { waitUntil: 'networkidle' });
+    // 1. Clean onboarding (zero dummy data!)
+    await page.waitForSelector('#ob-form');
+    await page.fill('#ob-name', 'Friday Dinner');
+    await page.fill('#ob-people', 'Abhi, Rahul, Priya');
+    await page.fill('#ob-upi', 'abhi@oksbi');
+    await page.click('#ob-form button[type="submit"]');
     await page.waitForSelector('.hero-summary');
+
+    // Add real expense
+    await page.fill('#exp-form [name="title"]', 'Pizza & Drinks');
+    await page.fill('#exp-form [name="amount"]', '1500');
+    await page.click('#exp-form button[type="submit"]');
+    await page.waitForSelector('[data-pay-upi]');
     await page.screenshot({ path: `${SHOT_DIR}/01-split-light.png` });
 
     // Open UPI QR pay modal
@@ -53,13 +65,7 @@ async function main() {
     await page.screenshot({ path: `${SHOT_DIR}/02-upi-modal-light.png` });
     await page.click('[data-close-modal]');
 
-    // Add a new expense & verify balance updates
-    await page.fill('#exp-form [name="title"]', 'Coffee');
-    await page.fill('#exp-form [name="amount"]', '400');
-    await page.click('#exp-form button[type="submit"]');
-    await page.waitForTimeout(150);
-
-    // Switch to UPI QR & Pay-Link Studio in Dark mode
+    // Switch to UPI QR & Pay-Link Studio in Dark mode (remembered abhi@oksbi!)
     await page.click('[data-action="theme"]');
     await page.click('[data-tab="paylink"]');
     await page.waitForFunction(() => document.querySelector('[data-el="qp-img"]')?.getAttribute('src')?.startsWith('data:image/png'));

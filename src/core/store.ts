@@ -5,17 +5,19 @@ export type ActiveTab = 'split' | 'paylink';
 
 export interface SettlState {
   groups: GroupTab[];
-  activeGroupId: string;
+  activeGroupId: string | null;
   activeTab: ActiveTab;
   theme: 'light' | 'dark';
+  myName: string;
+  myUpi: string;
 }
 
-const STORAGE_KEY = 'settl.state.v1';
+const STORAGE_KEY = 'settl.state.v2';
 
-function createSampleGroup(): GroupTab {
+export function createSampleTripGroup(): GroupTab {
   return {
-    id: 'goa-weekend',
-    name: 'Goa Weekend Trip',
+    id: `demo-${Date.now().toString(36)}`,
+    name: 'Goa Weekend (Sample)',
     currency: 'INR',
     members: [
       { id: 'm1', name: 'Aarav', upi: 'aarav@oksbi' },
@@ -61,12 +63,13 @@ function createSampleGroup(): GroupTab {
 }
 
 function loadState(): SettlState {
-  const sample = createSampleGroup();
   let state: SettlState = {
-    groups: [sample],
-    activeGroupId: sample.id,
+    groups: [],
+    activeGroupId: null,
     activeTab: 'split',
     theme: 'light',
+    myName: '',
+    myUpi: '',
   };
 
   if (typeof localStorage !== 'undefined') {
@@ -74,14 +77,14 @@ function loadState(): SettlState {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<SettlState>;
-        if (Array.isArray(parsed.groups) && parsed.groups.length > 0) {
-          state = {
-            ...state,
-            groups: parsed.groups,
-            activeGroupId: parsed.activeGroupId || parsed.groups[0].id,
-            theme: parsed.theme === 'dark' ? 'dark' : 'light',
-          };
-        }
+        state = {
+          ...state,
+          groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+          activeGroupId: parsed.activeGroupId ?? (parsed.groups?.[0]?.id || null),
+          theme: parsed.theme === 'dark' ? 'dark' : 'light',
+          myName: typeof parsed.myName === 'string' ? parsed.myName : '',
+          myUpi: typeof parsed.myUpi === 'string' ? parsed.myUpi : '',
+        };
       }
     } catch {
       // ignore
@@ -122,8 +125,9 @@ export function getState(): SettlState {
   return state;
 }
 
-export function getActiveGroup(): GroupTab {
-  return state.groups.find((g) => g.id === state.activeGroupId) || state.groups[0];
+export function getActiveGroup(): GroupTab | null {
+  if (!state.activeGroupId) return state.groups[0] || null;
+  return state.groups.find((g) => g.id === state.activeGroupId) || state.groups[0] || null;
 }
 
 export function subscribe(fn: () => void): () => void {
@@ -141,8 +145,19 @@ export function toggleTheme(): void {
   emit();
 }
 
+export function saveMyProfile(name: string, upi: string): void {
+  state = { ...state, myName: name.trim(), myUpi: upi.trim() };
+  emit();
+}
+
 export function selectGroup(id: string): void {
   state = { ...state, activeGroupId: id };
+  emit();
+}
+
+export function loadDemoGroup(): void {
+  const demo = createSampleTripGroup();
+  state = { ...state, groups: [demo, ...state.groups], activeGroupId: demo.id, activeTab: 'split' };
   emit();
 }
 
@@ -152,10 +167,13 @@ export function createGroup(name: string, currency: GroupTab['currency'] = 'INR'
     id,
     name: name.trim() || 'New Split',
     currency,
-    members: members || [
-      { id: 'm1', name: 'You' },
-      { id: 'm2', name: 'Friend 1' },
-    ],
+    members:
+      members && members.length >= 2
+        ? members
+        : [
+            { id: 'm1', name: state.myName || 'You', upi: state.myUpi || undefined },
+            { id: 'm2', name: 'Friend' },
+          ],
     expenses: [],
     settledKeys: [],
     createdAt: Date.now(),
@@ -165,17 +183,17 @@ export function createGroup(name: string, currency: GroupTab['currency'] = 'INR'
 }
 
 export function deleteGroup(id: string): void {
-  if (state.groups.length <= 1) return;
   const remaining = state.groups.filter((g) => g.id !== id);
   state = {
     ...state,
     groups: remaining,
-    activeGroupId: state.activeGroupId === id ? remaining[0].id : state.activeGroupId,
+    activeGroupId: state.activeGroupId === id ? remaining[0]?.id || null : state.activeGroupId,
   };
   emit();
 }
 
 function mutateActiveGroup(fn: (g: GroupTab) => GroupTab): void {
+  if (!state.activeGroupId) return;
   state = {
     ...state,
     groups: state.groups.map((g) => (g.id === state.activeGroupId ? fn(g) : g)),
