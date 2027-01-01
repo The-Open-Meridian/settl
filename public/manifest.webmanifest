@@ -1,0 +1,12 @@
+{
+  "name": "Settl: Split Bills & Settle via UPI",
+  "short_name": "Settl",
+  "description": "Free, zero-login group bill & trip splitter with instant UPI QR codes and shareable links.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#faf7f3",
+  "theme_color": "#c2410c",
+  "icons": [
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

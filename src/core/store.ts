@@ -1,0 +1,235 @@
+import type { Expense, GroupTab, Member } from '../config.ts';
+import { decodeGroupFromHash } from './upi.ts';
+
+export type ActiveTab = 'split' | 'paylink';
+
+export interface SettlState {
+  groups: GroupTab[];
+  activeGroupId: string;
+  activeTab: ActiveTab;
+  theme: 'light' | 'dark';
+}
+
+const STORAGE_KEY = 'settl.state.v1';
+
+function createSampleGroup(): GroupTab {
+  return {
+    id: 'goa-weekend',
+    name: 'Goa Weekend Trip',
+    currency: 'INR',
+    members: [
+      { id: 'm1', name: 'Aarav', upi: 'aarav@oksbi' },
+      { id: 'm2', name: 'Priya', upi: 'priya@okhdfcbank' },
+      { id: 'm3', name: 'Rohan', upi: 'rohan@okicici' },
+      { id: 'm4', name: 'Meera', upi: 'meera@okaxis' },
+    ],
+    expenses: [
+      {
+        id: 'e1',
+        title: 'Beach Villa Stay (2 nights)',
+        amount: 9600,
+        paidBy: 'm2',
+        category: 'stay',
+        splitMode: 'equal',
+        splits: { m1: 1, m2: 1, m3: 1, m4: 1 },
+        createdAt: Date.now() - 86_400_000,
+      },
+      {
+        id: 'e2',
+        title: 'Seafood Dinner & Drinks',
+        amount: 3400,
+        paidBy: 'm1',
+        category: 'food',
+        splitMode: 'equal',
+        splits: { m1: 1, m2: 1, m3: 1, m4: 1 },
+        createdAt: Date.now() - 40_000_000,
+      },
+      {
+        id: 'e3',
+        title: 'Scooter Rentals & Fuel',
+        amount: 1800,
+        paidBy: 'm3',
+        category: 'travel',
+        splitMode: 'equal',
+        splits: { m1: 1, m2: 1, m3: 1, m4: 1 },
+        createdAt: Date.now() - 10_000_000,
+      },
+    ],
+    settledKeys: [],
+    createdAt: Date.now(),
+  };
+}
+
+function loadState(): SettlState {
+  const sample = createSampleGroup();
+  let state: SettlState = {
+    groups: [sample],
+    activeGroupId: sample.id,
+    activeTab: 'split',
+    theme: 'light',
+  };
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SettlState>;
+        if (Array.isArray(parsed.groups) && parsed.groups.length > 0) {
+          state = {
+            ...state,
+            groups: parsed.groups,
+            activeGroupId: parsed.activeGroupId || parsed.groups[0].id,
+            theme: parsed.theme === 'dark' ? 'dark' : 'light',
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // If opened via a shared trip URL (#s=...), import it directly!
+  if (typeof window !== 'undefined' && window.location.hash.includes('s=')) {
+    const shared = decodeGroupFromHash(window.location.hash);
+    if (shared) {
+      state.groups = [shared, ...state.groups];
+      state.activeGroupId = shared.id;
+      window.history.replaceState({}, '', window.location.pathname + window.location.search);
+    }
+  }
+
+  return state;
+}
+
+let state: SettlState = loadState();
+const listeners = new Set<() => void>();
+
+function persist() {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore
+  }
+}
+
+function emit() {
+  persist();
+  for (const fn of listeners) fn();
+}
+
+export function getState(): SettlState {
+  return state;
+}
+
+export function getActiveGroup(): GroupTab {
+  return state.groups.find((g) => g.id === state.activeGroupId) || state.groups[0];
+}
+
+export function subscribe(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+export function setTab(tab: ActiveTab): void {
+  state = { ...state, activeTab: tab };
+  emit();
+}
+
+export function toggleTheme(): void {
+  state = { ...state, theme: state.theme === 'dark' ? 'light' : 'dark' };
+  emit();
+}
+
+export function selectGroup(id: string): void {
+  state = { ...state, activeGroupId: id };
+  emit();
+}
+
+export function createGroup(name: string, currency: GroupTab['currency'] = 'INR', members?: Member[]): void {
+  const id = `g-${Date.now().toString(36)}`;
+  const g: GroupTab = {
+    id,
+    name: name.trim() || 'New Split',
+    currency,
+    members: members || [
+      { id: 'm1', name: 'You' },
+      { id: 'm2', name: 'Friend 1' },
+    ],
+    expenses: [],
+    settledKeys: [],
+    createdAt: Date.now(),
+  };
+  state = { ...state, groups: [g, ...state.groups], activeGroupId: id, activeTab: 'split' };
+  emit();
+}
+
+export function deleteGroup(id: string): void {
+  if (state.groups.length <= 1) return;
+  const remaining = state.groups.filter((g) => g.id !== id);
+  state = {
+    ...state,
+    groups: remaining,
+    activeGroupId: state.activeGroupId === id ? remaining[0].id : state.activeGroupId,
+  };
+  emit();
+}
+
+function mutateActiveGroup(fn: (g: GroupTab) => GroupTab): void {
+  state = {
+    ...state,
+    groups: state.groups.map((g) => (g.id === state.activeGroupId ? fn(g) : g)),
+  };
+  emit();
+}
+
+export function addMember(name: string, upi?: string): void {
+  const id = `m-${Date.now().toString(36)}`;
+  mutateActiveGroup((g) => ({
+    ...g,
+    members: [...g.members, { id, name: name.trim(), upi: upi?.trim() || undefined }],
+  }));
+}
+
+export function updateMemberUpi(memberId: string, upi: string): void {
+  mutateActiveGroup((g) => ({
+    ...g,
+    members: g.members.map((m) => (m.id === memberId ? { ...m, upi: upi.trim() || undefined } : m)),
+  }));
+}
+
+export function removeMember(memberId: string): void {
+  mutateActiveGroup((g) => {
+    if (g.members.length <= 2) return g;
+    return {
+      ...g,
+      members: g.members.filter((m) => m.id !== memberId),
+      expenses: g.expenses.filter((e) => e.paidBy !== memberId),
+    };
+  });
+}
+
+export function addExpense(exp: Omit<Expense, 'id' | 'createdAt'>): void {
+  const id = `e-${Date.now().toString(36)}`;
+  mutateActiveGroup((g) => ({
+    ...g,
+    expenses: [{ ...exp, id, createdAt: Date.now() }, ...g.expenses],
+  }));
+}
+
+export function removeExpense(expenseId: string): void {
+  mutateActiveGroup((g) => ({
+    ...g,
+    expenses: g.expenses.filter((e) => e.id !== expenseId),
+  }));
+}
+
+export function toggleSettled(key: string): void {
+  mutateActiveGroup((g) => {
+    const exists = g.settledKeys.includes(key);
+    return {
+      ...g,
+      settledKeys: exists ? g.settledKeys.filter((k) => k !== key) : [...g.settledKeys, key],
+    };
+  });
+}
