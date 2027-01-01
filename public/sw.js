@@ -1,4 +1,4 @@
-const CACHE = 'settl-v2';
+const CACHE = 'settl-v3';
 const PRECACHE = ['./', './index.html', './manifest.webmanifest', './favicon.svg'];
 
 self.addEventListener('install', (e) => {

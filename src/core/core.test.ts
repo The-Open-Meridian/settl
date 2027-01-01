@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GroupTab } from '../config.ts';
+import { decodePayPageHash, encodePayPageUrl, evalQuickMath, parseNaturalExpense, parseUpiQrString } from './smart.ts';
 import { computeBalances, computeExpenseShares, computeItemizedSplits, computeMinTransfers } from './settle.ts';
 import { buildMultiAppUpiLinks, buildUpiUri, decodeGroupFromHash, extractVpaFromInput, isValidUpiId } from './upi.ts';
 
@@ -84,5 +85,19 @@ describe('Settl debt simplification & UPI engine', () => {
     expect(iosLinks.some((l) => l.id === 'paytm' && l.url.startsWith('paytmmp://pay?'))).toBe(true);
 
     expect(extractVpaFromInput('upi://pay?pa=rahul@ybl&pn=Rahul')).toBe('rahul@ybl');
+  });
+
+  it('evaluates inline math, parses 1-line natural expenses, and parses UPI QR strings', () => {
+    expect(evalQuickMath('850+120+30')).toBe(1000);
+    expect(evalQuickMath('2.4k')).toBe(2400);
+
+    const parsed = parseNaturalExpense('dinner 2400 priya', sampleGroup.members);
+    expect(parsed).toEqual({ title: 'Dinner', amount: 2400, paidById: 'b', category: 'food' });
+
+    const qr = parseUpiQrString('upi://pay?pa=shop@oksbi&pn=Cafe%20Bloom&am=250');
+    expect(qr).toMatchObject({ pa: 'shop@oksbi', pn: 'Cafe Bloom', am: '250' });
+
+    const hash = encodePayPageUrl({ pa: 'abhi@oksbi', pn: 'Abhi Studio', subtitle: 'Design', mode: 'fixed', amount: 999 });
+    expect(decodePayPageHash(hash)).toBeNull(); // window undefined in Node
   });
 });

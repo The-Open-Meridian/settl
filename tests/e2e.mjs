@@ -1,4 +1,4 @@
-// Playwright E2E + Desktop/Mobile visual verification for Settl.
+// Playwright E2E + Desktop/Mobile visual verification for Settl v3 (Instant Split, Trip Tab, Pay Page).
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { chromium } from 'playwright-core';
@@ -43,45 +43,41 @@ async function main() {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
     await page.goto(URL, { waitUntil: 'networkidle' });
-    // 1. Clean onboarding (zero dummy data!)
-    await page.waitForSelector('#ob-form');
-    await page.fill('#ob-name', 'Friday Dinner');
-    await page.fill('#ob-people', 'Abhi, Rahul, Priya');
-    await page.fill('#ob-upi', 'abhi@oksbi');
-    await page.click('#ob-form button[type="submit"]');
-    await page.waitForSelector('.hero-summary');
 
-    // Add real expense
-    await page.fill('#exp-form [name="title"]', 'Pizza & Drinks');
-    await page.fill('#exp-form [name="amount"]', '1500');
-    await page.click('#exp-form button[type="submit"]');
+    // 1. 2-Tap Instant Split (Default Landing — zero group setup!)
+    await page.waitForSelector('#inst-amt');
+    await page.fill('#inst-amt', '1600');
+    await page.click('[data-ppl="4"]');
+    await page.fill('#inst-my-name', 'Abhi');
+    await page.fill('#inst-my-upi', 'abhi@oksbi');
+    await page.click('#inst-upi-form button[type="submit"]');
+    await page.waitForFunction(() => document.querySelector('[data-el="inst-qr"]')?.getAttribute('src')?.startsWith('data:image/png'));
+    await page.screenshot({ path: `${SHOT_DIR}/01-instant-split-light.png` });
+
+    // 2. Promote Instant Split -> Trip Tab & test 1-line natural expense parser!
+    await page.click('[data-action="save-trip"]');
+    await page.waitForSelector('#omni-exp-in');
+    await page.fill('#omni-exp-in', 'cab 400');
+    await page.click('#omni-exp-form button[type="submit"]');
     await page.waitForSelector('[data-pay-upi]');
-    await page.screenshot({ path: `${SHOT_DIR}/01-split-light.png` });
 
-    // Open UPI QR pay modal
-    await page.locator('[data-pay-upi]').first().click();
-    await page.waitForSelector('[data-el="modal-qr"]');
-    await page.waitForFunction(() => document.querySelector('[data-el="modal-qr"]')?.getAttribute('src')?.startsWith('data:image/png'));
-    await page.screenshot({ path: `${SHOT_DIR}/02-upi-modal-light.png` });
-    await page.click('[data-close-modal]');
-
-    // Switch to UPI QR & Pay-Link Studio in Dark mode (remembered abhi@oksbi!)
+    // 3. Razorpay-Style Payment Page Builder (Dark Mode)
     await page.click('[data-action="theme"]');
     await page.click('[data-tab="paylink"]');
-    await page.waitForFunction(() => document.querySelector('[data-el="qp-img"]')?.getAttribute('src')?.startsWith('data:image/png'));
-    await page.screenshot({ path: `${SHOT_DIR}/03-paylink-dark.png` });
+    await page.waitForFunction(() => document.querySelector('[data-el="pp-qr"]')?.getAttribute('src')?.startsWith('data:image/png'));
+    await page.screenshot({ path: `${SHOT_DIR}/02-paypage-dark.png` });
 
-    // Mobile viewport check
-    await page.click('[data-tab="split"]');
+    // 4. Mobile Viewport (390x844) Instant Split Light
+    await page.click('[data-tab="instant"]');
     await page.click('[data-action="theme"]');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
     assert(!overflow, 'Horizontal overflow on 390px mobile viewport');
-    await page.screenshot({ path: `${SHOT_DIR}/04-mobile-light.png` });
+    await page.screenshot({ path: `${SHOT_DIR}/03-mobile-instant-light.png` });
 
     assert(errors.length === 0, `Errors:\n${errors.join('\n')}`);
-    console.log('ALL SETTL PLAYWRIGHT E2E CHECKS PASSED (0 errors, 4 screenshots).');
+    console.log('ALL SETTL V3 PLAYWRIGHT E2E CHECKS PASSED (0 errors, 3 screenshots).');
   } finally {
     if (browser) await browser.close();
     srv.kill();

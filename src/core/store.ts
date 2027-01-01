@@ -1,7 +1,7 @@
 import type { Expense, GroupTab, Member } from '../config.ts';
 import { decodeGroupFromHash } from './upi.ts';
 
-export type ActiveTab = 'split' | 'paylink';
+export type ActiveTab = 'instant' | 'split' | 'paylink';
 
 export interface SettlState {
   groups: GroupTab[];
@@ -10,6 +10,7 @@ export interface SettlState {
   theme: 'light' | 'dark';
   myName: string;
   myUpi: string;
+  myPhone: string;
 }
 
 const STORAGE_KEY = 'settl.state.v2';
@@ -66,10 +67,11 @@ function loadState(): SettlState {
   let state: SettlState = {
     groups: [],
     activeGroupId: null,
-    activeTab: 'split',
+    activeTab: 'instant',
     theme: 'light',
     myName: '',
     myUpi: '',
+    myPhone: '',
   };
 
   if (typeof localStorage !== 'undefined') {
@@ -84,6 +86,7 @@ function loadState(): SettlState {
           theme: parsed.theme === 'dark' ? 'dark' : 'light',
           myName: typeof parsed.myName === 'string' ? parsed.myName : '',
           myUpi: typeof parsed.myUpi === 'string' ? parsed.myUpi : '',
+          myPhone: typeof parsed.myPhone === 'string' ? parsed.myPhone : '',
         };
       }
     } catch {
@@ -97,6 +100,7 @@ function loadState(): SettlState {
     if (shared) {
       state.groups = [shared, ...state.groups];
       state.activeGroupId = shared.id;
+      state.activeTab = 'split';
       window.history.replaceState({}, '', window.location.pathname + window.location.search);
     }
   }
@@ -145,8 +149,45 @@ export function toggleTheme(): void {
   emit();
 }
 
-export function saveMyProfile(name: string, upi: string): void {
-  state = { ...state, myName: name.trim(), myUpi: upi.trim() };
+export function saveMyProfile(name: string, upi: string, phone?: string): void {
+  state = {
+    ...state,
+    myName: name.trim(),
+    myUpi: upi.trim(),
+    myPhone: phone !== undefined ? phone.trim() : state.myPhone,
+  };
+  emit();
+}
+
+export function promoteInstantSplit(totalAmount: number, peopleCount: number, title = 'Quick Split'): void {
+  const members: Member[] = [
+    { id: 'm1', name: state.myName || 'You', upi: state.myUpi || undefined },
+    ...Array.from({ length: Math.max(1, peopleCount - 1) }, (_, i) => ({ id: `m${i + 2}`, name: `Friend ${i + 2}` })),
+  ];
+  const splits: Record<string, number> = {};
+  for (const m of members) splits[m.id] = 1;
+  const id = `g-${Date.now().toString(36)}`;
+  const g: GroupTab = {
+    id,
+    name: title.trim() || 'Quick Split',
+    currency: 'INR',
+    members,
+    expenses: [
+      {
+        id: `e-${Date.now().toString(36)}`,
+        title: title.trim() || 'Bill',
+        amount: totalAmount,
+        paidBy: 'm1',
+        category: 'food',
+        splitMode: 'equal',
+        splits,
+        createdAt: Date.now(),
+      },
+    ],
+    settledKeys: [],
+    createdAt: Date.now(),
+  };
+  state = { ...state, groups: [g, ...state.groups], activeGroupId: id, activeTab: 'split' };
   emit();
 }
 

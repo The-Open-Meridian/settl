@@ -30,8 +30,16 @@ import {
   updateMemberUpi,
 } from './core/store.ts';
 import {
+  canPickPhoneContacts,
+  decodePayPageHash,
+  parseNaturalExpense,
+  pickPhoneContacts,
+} from './core/smart.ts';
+import { renderInstantSplitTab } from './ui/instant.ts';
+import { renderPayPageBuilderTab, renderPayPageCheckout } from './ui/paypage.ts';
+
+import {
   buildMultiAppUpiLinks,
-  buildQuickPayUrl,
   buildUpiUri,
   buildWhatsAppNudgeUrl,
   encodeGroupShareUrl,
@@ -158,12 +166,6 @@ let expIncluded = new Set<string>();
 let expCustomSplits: Record<string, string> = {};
 let receiptItems: ReceiptLineItem[] = [];
 
-// Standalone Quick Pay-Link builder state (blank by default, remembers user's real UPI ID locally)
-let qpPa = getState().myUpi || '';
-let qpPn = getState().myName || '';
-let qpAm = '';
-let qpTn = '';
-
 function applyTheme() {
   const th = getState().theme;
   document.documentElement.dataset.theme = th;
@@ -270,8 +272,6 @@ function renderEmptyOnboarding(host: HTMLElement) {
     }
     if (myUpi) saveMyProfile(names[0], myUpi);
     else saveMyProfile(names[0], st.myUpi);
-    qpPn = names[0];
-    if (myUpi) qpPa = myUpi;
 
     const members = names.map((n, idx) => ({
       id: `m${idx + 1}`,
@@ -390,6 +390,12 @@ function renderSplitTab(host: HTMLElement) {
                 .join('')}
             </div>
           </div>
+
+          <!-- 1-Line Natural Expense Omni-Bar ("dinner 2400 rahul") -->
+          <form id="omni-exp-form" class="row" style="padding:8px 10px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-subtle)">
+            <input class="input" id="omni-exp-in" placeholder='Fast 1-line add: "dinner 2400 rahul" or "cab 350+50"' style="flex:1;min-height:36px;padding:6px 10px;font-size:0.86rem" autocomplete="off" />
+            <button class="btn btn-primary btn-sm" type="submit">Quick Add</button>
+          </form>
 
           <!-- 1-Tap Indian Context Presets (<5s entry) -->
           <div class="handle-strip">
@@ -607,6 +613,7 @@ function renderSplitTab(host: HTMLElement) {
               <input class="input" name="name" placeholder="Add person" style="flex:1;min-width:110px" required />
               <input class="input mono" name="upi" id="mem-upi-in" placeholder="UPI ID (optional)" style="flex:1;min-width:130px" />
               <button class="btn btn-sm" type="submit">+ Add</button>
+              ${canPickPhoneContacts() ? `<button class="btn btn-sm" type="button" data-action="pick-contacts">Contacts</button>` : ''}
             </div>
             <div class="handle-strip" data-el="mem-handles"></div>
           </form>
@@ -614,6 +621,36 @@ function renderSplitTab(host: HTMLElement) {
       </div>
     </div>
   `;
+
+  // Wire 1-Line Natural Expense Omni-Bar
+  host.querySelector('#omni-exp-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const inp = host.querySelector<HTMLInputElement>('#omni-exp-in')!;
+    const parsed = parseNaturalExpense(inp.value, group.members);
+    if (!parsed) {
+      showToast('Try: "dinner 2400 rahul" or "cab 350"');
+      return;
+    }
+    const splits: Record<string, number> = {};
+    for (const m of group.members) splits[m.id] = 1;
+    addExpense({
+      title: parsed.title,
+      amount: parsed.amount,
+      paidBy: parsed.paidById || viewingAsId || group.members[0].id,
+      category: parsed.category,
+      splitMode: 'equal',
+      splits,
+    });
+    inp.value = '';
+    showToast(`Added ${parsed.title} (${formatMoney(parsed.amount, group.currency)})`);
+  });
+
+  // Wire Contact Picker on Android Chrome
+  host.querySelector('[data-action="pick-contacts"]')?.addEventListener('click', async () => {
+    const picked = await pickPhoneContacts();
+    for (const name of picked) addMember(name);
+    if (picked.length) showToast(`Added ${picked.length} contact(s)`);
+  });
 
   // Wire UPI handle chips on Add Member
   const memUpiIn = host.querySelector<HTMLInputElement>('#mem-upi-in');
@@ -809,108 +846,6 @@ function renderSplitTab(host: HTMLElement) {
   });
 }
 
-function renderPayLinkTab(host: HTMLElement) {
-  host.innerHTML = `
-    <div class="split-layout">
-      <section class="panel no-print">
-        <div class="panel-title"><span>Multi-App UPI QR & Pay-Link Studio</span></div>
-        <div style="font-size:0.84rem;color:var(--text-secondary)">
-          Create a permanent, zero-fee UPI QR card, shareable WhatsApp pay-link, or printable counter standee. Works with GPay, PhonePe, Paytm, BHIM & CRED.
-        </div>
-        <div style="display:flex;flex-direction:column;gap:8px">
-          <label style="font-size:0.8rem;font-weight:600">UPI ID (VPA) or paste a upi:// link</label>
-          <input class="input mono" id="qp-pa" value="${esc(qpPa)}" placeholder="yourname@oksbi" />
-          <div class="handle-strip" data-el="qp-handles"></div>
-          <label style="font-size:0.8rem;font-weight:600">Display Name / Shop Name</label>
-          <input class="input" id="qp-pn" value="${esc(qpPn)}" placeholder="Your Name or Business" />
-          <div class="row">
-            <div style="flex:1">
-              <label style="font-size:0.8rem;font-weight:600">Fixed Amount ₹ (optional)</label>
-              <input class="input mono" id="qp-am" type="number" inputmode="decimal" min="0" step="1" value="${esc(qpAm)}" placeholder="Any" />
-            </div>
-            <div style="flex:1">
-              <label style="font-size:0.8rem;font-weight:600">Payment Note</label>
-              <input class="input" id="qp-tn" value="${esc(qpTn)}" placeholder="e.g. Tuition Fee, Coffee" />
-            </div>
-          </div>
-          <div class="row" style="margin-top:6px">
-            <button class="btn btn-primary" id="qp-copy-link">Copy Pay-Link</button>
-            <button class="btn" id="qp-share-card">Share QR Card PNG</button>
-            <button class="btn" id="qp-print">Print Standee</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel" style="align-items:center;text-align:center">
-        <div class="pill pill-active">Scan & Pay with Any UPI App</div>
-        <h2 style="margin:2px 0 0;font-size:1.3rem" data-el="qp-title">${esc(qpPn || 'Payee')}</h2>
-        <div class="mono" style="font-size:1.6rem;font-weight:700;color:var(--accent)" data-el="qp-amt">
-          ${Number(qpAm) > 0 ? formatMoney(Number(qpAm), 'INR') : 'Any Amount'}
-        </div>
-        <div class="qr-frame">
-          <img data-el="qp-img" alt="UPI QR" width="240" height="240" />
-          <div class="mono" style="font-size:0.82rem;font-weight:600" data-el="qp-vpa">${esc(qpPa)}</div>
-          <div style="font-size:0.74rem;color:#57534e" data-el="qp-note">${esc(qpTn)}</div>
-        </div>
-        <div style="font-size:0.76rem;color:var(--text-muted)">GPay · PhonePe · Paytm · BHIM · CRED · Amazon Pay</div>
-      </section>
-    </div>
-  `;
-
-  const paIn = host.querySelector<HTMLInputElement>('#qp-pa')!;
-  const handlesEl = host.querySelector<HTMLElement>('[data-el="qp-handles"]')!;
-  attachHandleHelper(paIn, handlesEl);
-
-  const refreshQr = async () => {
-    const hasVpa = isValidUpiId(qpPa);
-    const img = host.querySelector<HTMLImageElement>('[data-el="qp-img"]');
-    if (hasVpa) {
-      const uri = buildUpiUri({ pa: qpPa, pn: qpPn || 'Payee', am: Number(qpAm) > 0 ? Number(qpAm) : undefined, tn: qpTn });
-      const qr = await renderUpiQrDataUrl(uri, 280);
-      if (img) { img.src = qr; img.style.opacity = '1'; }
-    } else if (img) {
-      img.removeAttribute('src');
-      img.style.opacity = '0.2';
-    }
-    const t = host.querySelector('[data-el="qp-title"]');
-    if (t) t.textContent = qpPn || 'Enter your name';
-    const a = host.querySelector('[data-el="qp-amt"]');
-    if (a) a.textContent = Number(qpAm) > 0 ? formatMoney(Number(qpAm), 'INR') : 'Any Amount';
-    const v = host.querySelector('[data-el="qp-vpa"]');
-    if (v) v.textContent = qpPa || 'Enter your UPI ID on the left';
-    const n = host.querySelector('[data-el="qp-note"]');
-    if (n) n.textContent = qpTn;
-  };
-  void refreshQr();
-
-  paIn.addEventListener('input', () => { qpPa = paIn.value; void refreshQr(); });
-  host.querySelector('#qp-pn')?.addEventListener('input', (e) => { qpPn = (e.target as HTMLInputElement).value; void refreshQr(); });
-  host.querySelector('#qp-am')?.addEventListener('input', (e) => { qpAm = (e.target as HTMLInputElement).value; void refreshQr(); });
-  host.querySelector('#qp-tn')?.addEventListener('input', (e) => { qpTn = (e.target as HTMLInputElement).value; void refreshQr(); });
-
-  host.querySelector('#qp-copy-link')?.addEventListener('click', () => {
-    if (!isValidUpiId(qpPa)) {
-      showToast('Enter a valid UPI ID like name@oksbi');
-      return;
-    }
-    const url = buildQuickPayUrl({ pa: qpPa, pn: qpPn, am: Number(qpAm) > 0 ? Number(qpAm) : undefined, tn: qpTn });
-    void copyText(url, 'Shareable UPI Pay-Link copied!');
-  });
-  host.querySelector('#qp-share-card')?.addEventListener('click', async () => {
-    const uri = buildUpiUri({ pa: qpPa || 'demo@upi', pn: qpPn || 'Payee', am: Number(qpAm) > 0 ? Number(qpAm) : undefined, tn: qpTn });
-    const blob = await renderBrandedQrCardBlob({
-      title: qpTn || 'UPI Payment',
-      subtitle: qpPn || 'Payee',
-      amountLabel: Number(qpAm) > 0 ? formatMoney(Number(qpAm), 'INR') : 'Any Amount',
-      vpa: qpPa,
-      uri,
-    });
-    const r = await shareQrCard(blob, `settl-qr-${(qpPn || 'upi').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`, `Pay ${qpPn} (${qpPa})`);
-    showToast(r === 'shared' ? 'Shared QR Card' : 'Downloaded branded QR PNG');
-  });
-  host.querySelector('#qp-print')?.addEventListener('click', () => window.print());
-}
-
 function renderPayModal(root: HTMLElement) {
   if (!payModal) return;
   const pm = payModal;
@@ -1016,8 +951,9 @@ function render() {
             <span>${APP_CONFIG.name}</span>
           </div>
           <nav class="nav" aria-label="Main">
-            <button class="nav-btn" data-tab="split" ${st.activeTab === 'split' ? 'aria-current="page"' : ''}>Split & Settle</button>
-            <button class="nav-btn" data-tab="paylink" ${st.activeTab === 'paylink' ? 'aria-current="page"' : ''}>UPI QR & Pay-Link</button>
+            <button class="nav-btn" data-tab="instant" ${st.activeTab === 'instant' ? 'aria-current="page"' : ''}>Instant Split</button>
+            <button class="nav-btn" data-tab="split" ${st.activeTab === 'split' ? 'aria-current="page"' : ''}>Trip Tab</button>
+            <button class="nav-btn" data-tab="paylink" ${st.activeTab === 'paylink' ? 'aria-current="page"' : ''}>Pay Page</button>
           </nav>
           <div class="topbar-actions">
             <span class="pill pill-pos hide-sm">0% Fees · Zero Login</span>
@@ -1038,19 +974,24 @@ function render() {
   `;
 
   root.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) =>
-    b.addEventListener('click', () => setTab(b.dataset.tab as 'split' | 'paylink')),
+    b.addEventListener('click', () => setTab(b.dataset.tab as 'instant' | 'split' | 'paylink')),
   );
   root.querySelector('[data-action="theme"]')?.addEventListener('click', toggleTheme);
 
   const host = root.querySelector<HTMLElement>('[data-el="host"]')!;
-  if (st.activeTab === 'split') renderSplitTab(host);
-  else renderPayLinkTab(host);
+  if (st.activeTab === 'instant') renderInstantSplitTab(host, showToast, copyText);
+  else if (st.activeTab === 'split') renderSplitTab(host);
+  else renderPayPageBuilderTab(host, showToast, copyText);
 
   renderPayModal(root);
 }
 
 const urlParams = new URLSearchParams(window.location.search);
-if (urlParams.get('pay') === '1' && urlParams.get('pa')) {
+const sharedPayPage = decodePayPageHash(window.location.hash);
+if (sharedPayPage) {
+  applyTheme();
+  renderPayPageCheckout(document.getElementById('app')!, sharedPayPage, showToast, copyText);
+} else if (urlParams.get('pay') === '1' && urlParams.get('pa')) {
   void renderSharedPayPage(urlParams);
 } else {
   subscribe(render);
