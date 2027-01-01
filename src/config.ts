@@ -34,6 +34,7 @@ export interface SettlementMark {
 
 export interface GroupTab {
   id: string;
+  cloudId?: string; // optional live Supabase room ID (?live=...)
   name: string;
   currency: 'INR' | 'USD' | 'EUR' | 'GBP';
   members: Member[];

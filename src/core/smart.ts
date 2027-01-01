@@ -137,22 +137,57 @@ export function parseUpiQrString(raw: string): { pa: string; pn?: string; am?: s
 }
 
 /**
- * Decodes a UPI QR code from an uploaded screenshot (GPay/PhonePe/Paytm QR) using native BarcodeDetector when available.
+ * Decodes a UPI QR code from an uploaded screenshot (GPay/PhonePe/Paytm/BHIM QR).
+ * Works on ALL browsers (iOS Safari, Android Chrome, Firefox, Desktop):
+ * tries native BarcodeDetector first, then lazy-loads jsQR over Canvas!
  */
-export async function decodeUpiQrFromImage(file: File): Promise<{ pa: string; pn?: string } | null> {
-  const BD = (window as unknown as { BarcodeDetector?: new (opts: { formats: string[] }) => { detect: (img: ImageBitmap) => Promise<Array<{ rawValue: string }>> } }).BarcodeDetector;
-  if (!BD) return null;
-  const bm = await createImageBitmap(file);
+export async function decodeUpiQrFromImage(file: File): Promise<{ pa: string; pn?: string; am?: string; tn?: string } | null> {
+  const url = URL.createObjectURL(file);
+  const canvas = document.createElement('canvas');
   try {
-    const detector = new BD({ formats: ['qr_code'] });
-    const codes = await detector.detect(bm);
-    for (const c of codes) {
-      const parsed = parseUpiQrString(c.rawValue);
-      if (parsed) return parsed;
+    // 1. Try native BarcodeDetector first (fastest on Android Chrome / Edge)
+    const BD = (window as unknown as {
+      BarcodeDetector?: new (opts: { formats: string[] }) => { detect: (img: ImageBitmap) => Promise<Array<{ rawValue: string }>> };
+    }).BarcodeDetector;
+    if (BD && typeof createImageBitmap === 'function') {
+      const bm = await createImageBitmap(file);
+      try {
+        const codes = await new BD({ formats: ['qr_code'] }).detect(bm);
+        for (const c of codes) {
+          const parsed = parseUpiQrString(c.rawValue);
+          if (parsed) return parsed;
+        }
+      } catch {
+        // fall through to jsQR
+      } finally {
+        bm.close();
+      }
+    }
+
+    // 2. Universal jsQR fallback over Canvas (works on iOS Safari, Firefox, Desktop)
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = url;
+    });
+    const maxDim = 1200;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const jsQR = (await import('jsqr')).default;
+    const result = jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+    if (result?.data) {
+      return parseUpiQrString(result.data);
     }
     return null;
   } finally {
-    bm.close();
+    canvas.width = 1;
+    canvas.height = 1;
+    URL.revokeObjectURL(url);
   }
 }
 

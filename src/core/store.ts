@@ -1,4 +1,5 @@
 import type { Expense, GroupTab, Member } from '../config.ts';
+import { isCloudSyncEnabled, pushLiveTrip } from './cloud.ts';
 import { decodeGroupFromHash } from './upi.ts';
 
 export type ActiveTab = 'instant' | 'split' | 'paylink';
@@ -120,9 +121,29 @@ function persist() {
   }
 }
 
-function emit() {
+function emit(pushCloud = false) {
   persist();
+  if (pushCloud && isCloudSyncEnabled()) {
+    const active = getActiveGroup();
+    if (active?.cloudId) void pushLiveTrip(active.cloudId, active);
+  }
   for (const fn of listeners) fn();
+}
+
+export function attachCloudRoomId(roomId: string): void {
+  mutateActiveGroup((g) => ({ ...g, cloudId: roomId }));
+}
+
+export function upsertCloudGroup(group: GroupTab): void {
+  const idx = state.groups.findIndex((g) => g.cloudId === group.cloudId || g.id === group.id);
+  if (idx >= 0) {
+    const next = [...state.groups];
+    next[idx] = group;
+    state = { ...state, groups: next, activeGroupId: group.id, activeTab: 'split' };
+  } else {
+    state = { ...state, groups: [group, ...state.groups], activeGroupId: group.id, activeTab: 'split' };
+  }
+  emit(false);
 }
 
 export function getState(): SettlState {
@@ -239,7 +260,7 @@ function mutateActiveGroup(fn: (g: GroupTab) => GroupTab): void {
     ...state,
     groups: state.groups.map((g) => (g.id === state.activeGroupId ? fn(g) : g)),
   };
-  emit();
+  emit(true);
 }
 
 export function addMember(name: string, upi?: string): void {

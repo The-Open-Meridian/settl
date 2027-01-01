@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { chromium } from 'playwright-core';
+import QRCode from 'qrcode';
 
 const PORT = 4181;
 const URL = `http://127.0.0.1:${PORT}/`;
@@ -44,14 +45,15 @@ async function main() {
 
     await page.goto(URL, { waitUntil: 'networkidle' });
 
-    // 1. 2-Tap Instant Split (Default Landing — zero group setup!)
+    // 1. 2-Tap Instant Split + Real UPI QR Screenshot Upload Decoding (zero typing!)
     await page.waitForSelector('#inst-amt');
     await page.fill('#inst-amt', '1600');
     await page.click('[data-ppl="4"]');
-    await page.fill('#inst-my-name', 'Abhi');
-    await page.fill('#inst-my-upi', 'abhi@oksbi');
-    await page.click('#inst-upi-form button[type="submit"]');
+    const sampleQrBuf = await QRCode.toBuffer('upi://pay?pa=abhi@oksbi&pn=Abhi%20Dev&cu=INR', { width: 320, margin: 3 });
+    await page.locator('#inst-qr-upload').setInputFiles({ name: 'my-gpay-qr.png', mimeType: 'image/png', buffer: sampleQrBuf });
     await page.waitForFunction(() => document.querySelector('[data-el="inst-qr"]')?.getAttribute('src')?.startsWith('data:image/png'));
+    const bodyText = await page.locator('body').textContent();
+    assert(bodyText?.includes('abhi@oksbi'), 'Expected uploaded UPI QR screenshot to auto-fill abhi@oksbi');
     await page.screenshot({ path: `${SHOT_DIR}/01-instant-split-light.png` });
 
     // 2. Promote Instant Split -> Trip Tab & test 1-line natural expense parser!

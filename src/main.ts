@@ -14,6 +14,7 @@ import {
 import {
   addExpense,
   addMember,
+  attachCloudRoomId,
   createGroup,
   deleteGroup,
   getActiveGroup,
@@ -28,10 +29,19 @@ import {
   toggleSettled,
   toggleTheme,
   updateMemberUpi,
+  upsertCloudGroup,
 } from './core/store.ts';
+import {
+  buildLiveTripUrl,
+  fetchLiveTrip,
+  generateLiveRoomId,
+  isCloudSyncEnabled,
+  pushLiveTrip,
+} from './core/cloud.ts';
 import {
   canPickPhoneContacts,
   decodePayPageHash,
+  decodeUpiQrFromImage,
   parseNaturalExpense,
   pickPhoneContacts,
 } from './core/smart.ts';
@@ -613,6 +623,10 @@ function renderSplitTab(host: HTMLElement) {
               <input class="input" name="name" placeholder="Add person" style="flex:1;min-width:110px" required />
               <input class="input mono" name="upi" id="mem-upi-in" placeholder="UPI ID (optional)" style="flex:1;min-width:130px" />
               <button class="btn btn-sm" type="submit">+ Add</button>
+              <label class="btn btn-sm" style="cursor:pointer" title="Upload friend's UPI QR screenshot to auto-add Name + UPI ID">
+                Upload QR
+                <input type="file" accept="image/*" id="mem-qr-upload" hidden />
+              </label>
               ${canPickPhoneContacts() ? `<button class="btn btn-sm" type="button" data-action="pick-contacts">Contacts</button>` : ''}
             </div>
             <div class="handle-strip" data-el="mem-handles"></div>
@@ -696,7 +710,16 @@ function renderSplitTab(host: HTMLElement) {
   host.querySelector('[data-action="copy-wa"]')?.addEventListener('click', () => {
     void copyText(formatWhatsAppSummary(group, transfers), 'WhatsApp summary copied!');
   });
-  host.querySelector('[data-action="share-url"]')?.addEventListener('click', () => {
+  host.querySelector('[data-action="share-url"]')?.addEventListener('click', async () => {
+    if (isCloudSyncEnabled()) {
+      const roomId = group.cloudId || generateLiveRoomId();
+      if (!group.cloudId) attachCloudRoomId(roomId);
+      const ok = await pushLiveTrip(roomId, { ...group, cloudId: roomId });
+      if (ok) {
+        void copyText(buildLiveTripUrl(roomId), 'Live auto-syncing trip link copied!');
+        return;
+      }
+    }
     void copyText(shareUrl, 'Shareable live trip link copied!');
   });
   host.querySelector('[data-action="export-csv"]')?.addEventListener('click', () => {
@@ -834,6 +857,18 @@ function renderSplitTab(host: HTMLElement) {
   host.querySelectorAll<HTMLElement>('[data-del-mem]').forEach((b) =>
     b.addEventListener('click', () => removeMember(b.dataset.delMem!)),
   );
+  host.querySelector<HTMLInputElement>('#mem-qr-upload')?.addEventListener('change', async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const parsed = await decodeUpiQrFromImage(file);
+    if (parsed) {
+      addMember(parsed.pn || parsed.pa.split('@')[0], parsed.pa);
+      expIncluded = new Set();
+      showToast(`Added ${parsed.pn || parsed.pa.split('@')[0]} (${parsed.pa}) from QR!`);
+    } else {
+      showToast('No UPI QR found in that image.');
+    }
+  });
   host.querySelector('#mem-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target as HTMLFormElement);
@@ -884,10 +919,16 @@ function renderPayModal(root: HTMLElement) {
         </div>
         <button class="btn btn-pos" data-confirm-paid>✓ Mark as Paid</button>`
           : `
-        <div style="font-size:0.86rem;color:var(--text-secondary)">Enter ${esc(pm.toName)}'s UPI ID to launch GPay, PhonePe, Paytm, BHIM or QR:</div>
+        <div style="font-size:0.86rem;color:var(--text-secondary)">Enter ${esc(pm.toName)}'s UPI ID or upload their QR screenshot:</div>
         <input class="input mono" id="modal-upi-in" placeholder="name@oksbi" value="${esc(pm.toUpi)}" />
         <div class="handle-strip" data-el="modal-handles"></div>
-        <button class="btn btn-primary" data-save-upi>Save UPI ID & Show QR</button>`
+        <div class="row">
+          <button class="btn btn-primary" data-save-upi style="flex:1">Save UPI ID</button>
+          <label class="btn" style="cursor:pointer">
+            Upload QR
+            <input type="file" accept="image/*" id="modal-qr-upload" hidden />
+          </label>
+        </div>`
       }
     </div>
   `;
@@ -923,6 +964,19 @@ function renderPayModal(root: HTMLElement) {
     toggleSettled(pm.transferKey);
     payModal = null;
     showToast('Marked as settled!');
+  });
+  wrap.querySelector<HTMLInputElement>('#modal-qr-upload')?.addEventListener('change', async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const parsed = await decodeUpiQrFromImage(file);
+    if (parsed) {
+      updateMemberUpi(pm.toId, parsed.pa);
+      payModal = { ...pm, toUpi: parsed.pa };
+      showToast(`Imported ${parsed.pa} from QR!`);
+      render();
+    } else {
+      showToast('No UPI QR detected in that image.');
+    }
   });
   wrap.querySelector('[data-save-upi]')?.addEventListener('click', () => {
     const val = extractVpaFromInput((wrap.querySelector('#modal-upi-in') as HTMLInputElement).value);
@@ -988,6 +1042,8 @@ function render() {
 
 const urlParams = new URLSearchParams(window.location.search);
 const sharedPayPage = decodePayPageHash(window.location.hash);
+const liveRoomId = urlParams.get('live');
+
 if (sharedPayPage) {
   applyTheme();
   renderPayPageCheckout(document.getElementById('app')!, sharedPayPage, showToast, copyText);
@@ -996,6 +1052,16 @@ if (sharedPayPage) {
 } else {
   subscribe(render);
   render();
+  if (liveRoomId && isCloudSyncEnabled()) {
+    const syncOnce = async () => {
+      const remote = await fetchLiveTrip(liveRoomId);
+      if (remote) upsertCloudGroup({ ...remote.group, cloudId: liveRoomId });
+    };
+    void syncOnce();
+    window.setInterval(() => {
+      if (!document.hidden) void syncOnce();
+    }, 6000);
+  }
 }
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {

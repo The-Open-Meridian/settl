@@ -4,6 +4,7 @@
 import { APP_CONFIG } from '../config.ts';
 import {
   buildPaidConfirmationWhatsApp,
+  decodeUpiQrFromImage,
   encodePayPageUrl,
   PAY_PAGE_TEMPLATES,
   type PayPageConfig,
@@ -268,7 +269,13 @@ export function renderPayPageBuilderTab(
             </div>
 
             <div>
-              <label style="font-size:0.78rem;font-weight:600">UPI ID (VPA)</label>
+              <div class="row" style="justify-content:space-between;margin-bottom:4px">
+                <label style="font-size:0.78rem;font-weight:600">UPI ID (VPA)</label>
+                <label class="pill pill-active" style="cursor:pointer;font-size:0.72rem;padding:2px 9px" title="Upload your GPay/PhonePe/Paytm QR screenshot to auto-fill">
+                  Upload QR Screenshot
+                  <input type="file" accept="image/*" id="pp-qr-upload" hidden />
+                </label>
+              </div>
               <input class="input mono" id="pp-pa" value="${esc(draft.pa)}" placeholder="yourname@oksbi" />
               <div class="handle-strip" data-el="pp-handles" style="margin-top:5px"></div>
             </div>
@@ -349,6 +356,22 @@ export function renderPayPageBuilderTab(
     void updatePreview();
 
     paIn.addEventListener('input', () => { draft.pa = extractVpaFromInput(paIn.value); void updatePreview(); });
+    host.querySelector<HTMLInputElement>('#pp-qr-upload')?.addEventListener('change', async (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      const parsed = await decodeUpiQrFromImage(file);
+      if (parsed) {
+        draft.pa = parsed.pa;
+        if (parsed.pn) draft.pn = parsed.pn;
+        if (parsed.am && Number(parsed.am) > 0) draft.amount = Number(parsed.am);
+        if (parsed.tn) draft.note = parsed.tn;
+        saveMyProfile(draft.pn, draft.pa, draft.phone);
+        toast(`Imported ${parsed.pn ? `${parsed.pn} · ` : ''}${parsed.pa}`);
+        paint();
+      } else {
+        toast('No UPI QR detected in that image. Try cropping closer to the QR.');
+      }
+    });
     host.querySelector('#pp-pn')?.addEventListener('input', (e) => { draft.pn = (e.target as HTMLInputElement).value; void updatePreview(); });
     host.querySelector('#pp-sub')?.addEventListener('input', (e) => { draft.subtitle = (e.target as HTMLInputElement).value; void updatePreview(); });
     host.querySelector('#pp-amt')?.addEventListener('input', (e) => { draft.amount = Number((e.target as HTMLInputElement).value) || 0; void updatePreview(); });
