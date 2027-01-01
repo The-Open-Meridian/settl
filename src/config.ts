@@ -35,6 +35,8 @@ export interface SettlementMark {
 export interface GroupTab {
   id: string;
   cloudId?: string; // optional live Supabase room ID (?live=...)
+  cloudEditKey?: string; // local-only secret key for zero-login co-editing (?live=...&key=...)
+  readOnly?: boolean; // true when opened via view-only ?live=<room> link without edit key
   name: string;
   currency: 'INR' | 'USD' | 'EUR' | 'GBP';
   members: Member[];

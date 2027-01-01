@@ -1,5 +1,15 @@
 import type { Expense, GroupTab, Member } from '../config.ts';
-import { isCloudSyncEnabled, pushLiveTrip } from './cloud.ts';
+import {
+  deleteMyCloudTrip,
+  fetchCloudProfile,
+  generateEditKey,
+  generateLiveRoomId,
+  getAuthUser,
+  isCloudSyncEnabled,
+  listMyCloudTrips,
+  pushLiveTrip,
+  saveCloudProfile,
+} from './cloud.ts';
 import { decodeGroupFromHash } from './upi.ts';
 
 export type ActiveTab = 'instant' | 'split' | 'paylink';
@@ -125,25 +135,76 @@ function emit(pushCloud = false) {
   persist();
   if (pushCloud && isCloudSyncEnabled()) {
     const active = getActiveGroup();
-    if (active?.cloudId) void pushLiveTrip(active.cloudId, active);
+    if (active?.cloudId && !active.readOnly) {
+      void pushLiveTrip(active.cloudId, active, active.cloudEditKey);
+    }
   }
   for (const fn of listeners) fn();
 }
 
-export function attachCloudRoomId(roomId: string): void {
-  mutateActiveGroup((g) => ({ ...g, cloudId: roomId }));
+export function attachCloudRoomId(roomId: string, editKey?: string): void {
+  mutateActiveGroup((g) => ({
+    ...g,
+    cloudId: roomId,
+    cloudEditKey: editKey ?? g.cloudEditKey,
+    readOnly: false,
+  }));
 }
 
 export function upsertCloudGroup(group: GroupTab): void {
-  const idx = state.groups.findIndex((g) => g.cloudId === group.cloudId || g.id === group.id);
+  const idx = state.groups.findIndex((g) => (group.cloudId && g.cloudId === group.cloudId) || g.id === group.id);
   if (idx >= 0) {
+    const existing = state.groups[idx];
+    const merged: GroupTab = {
+      ...group,
+      cloudEditKey: group.cloudEditKey ?? existing.cloudEditKey,
+      readOnly: group.cloudEditKey || existing.cloudEditKey ? false : Boolean(group.readOnly),
+    };
     const next = [...state.groups];
-    next[idx] = group;
-    state = { ...state, groups: next, activeGroupId: group.id, activeTab: 'split' };
+    next[idx] = merged;
+    state = { ...state, groups: next, activeGroupId: merged.id, activeTab: 'split' };
   } else {
     state = { ...state, groups: [group, ...state.groups], activeGroupId: group.id, activeTab: 'split' };
   }
   emit(false);
+}
+
+export async function hydrateFromGoogleAccount(): Promise<void> {
+  const user = getAuthUser();
+  if (!user || !isCloudSyncEnabled()) return;
+
+  const [profile, cloudTrips] = await Promise.all([fetchCloudProfile(), listMyCloudTrips()]);
+
+  let changed = false;
+  if (profile) {
+    const nextName = profile.displayName || state.myName || user.name;
+    const nextUpi = profile.upiId || state.myUpi;
+    const nextPhone = profile.phone || state.myPhone;
+    if (nextName !== state.myName || nextUpi !== state.myUpi || nextPhone !== state.myPhone) {
+      state = { ...state, myName: nextName, myUpi: nextUpi, myPhone: nextPhone };
+      changed = true;
+    }
+  } else if (!state.myName && user.name) {
+    state = { ...state, myName: user.name };
+    changed = true;
+  }
+
+  if (cloudTrips.length > 0) {
+    const nextGroups = [...state.groups];
+    for (const remote of cloudTrips) {
+      const idx = nextGroups.findIndex((g) => (remote.cloudId && g.cloudId === remote.cloudId) || g.id === remote.id);
+      if (idx >= 0) nextGroups[idx] = { ...remote, cloudEditKey: nextGroups[idx].cloudEditKey, readOnly: false };
+      else nextGroups.push(remote);
+    }
+    state = {
+      ...state,
+      groups: nextGroups,
+      activeGroupId: state.activeGroupId || nextGroups[0]?.id || null,
+    };
+    changed = true;
+  }
+
+  if (changed) emit(false);
 }
 
 export function getState(): SettlState {
@@ -177,6 +238,9 @@ export function saveMyProfile(name: string, upi: string, phone?: string): void {
     myUpi: upi.trim(),
     myPhone: phone !== undefined ? phone.trim() : state.myPhone,
   };
+  if (getAuthUser() && isCloudSyncEnabled()) {
+    void saveCloudProfile(state.myName, state.myUpi, state.myPhone);
+  }
   emit();
 }
 
@@ -225,8 +289,12 @@ export function loadDemoGroup(): void {
 
 export function createGroup(name: string, currency: GroupTab['currency'] = 'INR', members?: Member[]): void {
   const id = `g-${Date.now().toString(36)}`;
+  const signedIn = Boolean(getAuthUser() && isCloudSyncEnabled());
   const g: GroupTab = {
     id,
+    cloudId: signedIn ? generateLiveRoomId() : undefined,
+    cloudEditKey: signedIn ? generateEditKey() : undefined,
+    readOnly: false,
     name: name.trim() || 'New Split',
     currency,
     members:
@@ -241,10 +309,14 @@ export function createGroup(name: string, currency: GroupTab['currency'] = 'INR'
     createdAt: Date.now(),
   };
   state = { ...state, groups: [g, ...state.groups], activeGroupId: id, activeTab: 'split' };
-  emit();
+  emit(signedIn);
 }
 
 export function deleteGroup(id: string): void {
+  const target = state.groups.find((g) => g.id === id);
+  if (target?.cloudId && getAuthUser() && isCloudSyncEnabled()) {
+    void deleteMyCloudTrip(target.cloudId);
+  }
   const remaining = state.groups.filter((g) => g.id !== id);
   state = {
     ...state,

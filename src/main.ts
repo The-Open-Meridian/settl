@@ -19,6 +19,7 @@ import {
   deleteGroup,
   getActiveGroup,
   getState,
+  hydrateFromGoogleAccount,
   loadDemoGroup,
   removeExpense,
   removeMember,
@@ -34,9 +35,14 @@ import {
 import {
   buildLiveTripUrl,
   fetchLiveTrip,
+  generateEditKey,
   generateLiveRoomId,
+  getAuthUser,
+  handleAuthCallback,
   isCloudSyncEnabled,
   pushLiveTrip,
+  signOutGoogle,
+  startGoogleSignIn,
 } from './core/cloud.ts';
 import {
   canPickPhoneContacts,
@@ -352,11 +358,20 @@ function renderSplitTab(host: HTMLElement) {
       </div>
       <div class="row">
         <button class="btn btn-sm" data-action="export-csv">CSV</button>
-        <button class="btn btn-sm" data-action="copy-wa">WhatsApp Summary</button>
-        <button class="btn btn-primary btn-sm" data-action="share-url">Share Trip Link</button>
+        <button class="btn btn-sm" data-action="copy-wa">WhatsApp</button>
+        <button class="btn btn-primary btn-sm" data-action="share-url">Share View Link</button>
+        ${!group.readOnly && isCloudSyncEnabled() ? `<button class="btn btn-sm" data-action="share-edit-url" title="Trusted friends with this link can also add or edit expenses">Co-Edit Link</button>` : ''}
         <button class="btn btn-sm" data-action="del-group" title="Delete group">×</button>
       </div>
     </div>
+
+    ${
+      group.readOnly
+        ? `<div class="panel" style="margin-bottom:12px;border-color:var(--accent);padding:10px 14px;font-size:0.84rem">
+             <strong>View &amp; Pay Only</strong> · Live-synced from the trip creator. You can view balances and pay via UPI; ask for the <strong>Co-Edit Link</strong> to add or edit expenses.
+           </div>`
+        : ''
+    }
 
     <!-- "Viewing As" Personalization Strip -->
     <div class="row" style="margin-bottom:14px;font-size:0.8rem;color:var(--text-secondary)">
@@ -713,14 +728,29 @@ function renderSplitTab(host: HTMLElement) {
   host.querySelector('[data-action="share-url"]')?.addEventListener('click', async () => {
     if (isCloudSyncEnabled()) {
       const roomId = group.cloudId || generateLiveRoomId();
-      if (!group.cloudId) attachCloudRoomId(roomId);
-      const ok = await pushLiveTrip(roomId, { ...group, cloudId: roomId });
+      const editKey = group.cloudEditKey || (group.readOnly ? undefined : generateEditKey());
+      if (!group.readOnly && (!group.cloudId || !group.cloudEditKey)) {
+        attachCloudRoomId(roomId, editKey);
+      }
+      const ok = group.readOnly ? true : await pushLiveTrip(roomId, { ...group, cloudId: roomId }, editKey);
       if (ok) {
-        void copyText(buildLiveTripUrl(roomId), 'Live auto-syncing trip link copied!');
+        void copyText(buildLiveTripUrl(roomId), 'View & Pay live link copied! (Read-only for friends)');
         return;
       }
     }
     void copyText(shareUrl, 'Shareable live trip link copied!');
+  });
+  host.querySelector('[data-action="share-edit-url"]')?.addEventListener('click', async () => {
+    if (!isCloudSyncEnabled() || group.readOnly) return;
+    const roomId = group.cloudId || generateLiveRoomId();
+    const editKey = group.cloudEditKey || generateEditKey();
+    if (!group.cloudId || !group.cloudEditKey) attachCloudRoomId(roomId, editKey);
+    const ok = await pushLiveTrip(roomId, { ...group, cloudId: roomId }, editKey);
+    if (ok) {
+      void copyText(buildLiveTripUrl(roomId, editKey), 'Co-Edit link copied! Anyone with it can add expenses.');
+    } else {
+      showToast('Could not sync trip right now. Try again.');
+    }
   });
   host.querySelector('[data-action="export-csv"]')?.addEventListener('click', () => {
     downloadText(exportGroupCsv(group), `${group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`);
@@ -1010,7 +1040,19 @@ function render() {
             <button class="nav-btn" data-tab="paylink" ${st.activeTab === 'paylink' ? 'aria-current="page"' : ''}>Pay Page</button>
           </nav>
           <div class="topbar-actions">
-            <span class="pill pill-pos hide-sm">0% Fees · Zero Login</span>
+            ${
+              (() => {
+                const user = getAuthUser();
+                if (user) {
+                  return `<span class="pill pill-pos hide-sm" title="Signed in as ${esc(user.email)} (permanent cloud sync)">${esc(user.name.split(' ')[0])} · Synced</span>
+                          <button class="btn btn-sm" data-action="sign-out">Sign Out</button>`;
+                }
+                if (isCloudSyncEnabled()) {
+                  return `<button class="btn btn-sm" data-action="google-signin" title="Optional: save your UPI ID & trips permanently across devices">Google Sign-In</button>`;
+                }
+                return `<span class="pill pill-pos hide-sm">0% Fees · Zero Login</span>`;
+              })()
+            }
             <button class="btn btn-sm" data-action="theme">${st.theme === 'dark' ? 'Light' : 'Dark'}</button>
           </div>
         </div>
@@ -1031,6 +1073,14 @@ function render() {
     b.addEventListener('click', () => setTab(b.dataset.tab as 'instant' | 'split' | 'paylink')),
   );
   root.querySelector('[data-action="theme"]')?.addEventListener('click', toggleTheme);
+  root.querySelector('[data-action="google-signin"]')?.addEventListener('click', () => {
+    void startGoogleSignIn();
+  });
+  root.querySelector('[data-action="sign-out"]')?.addEventListener('click', async () => {
+    await signOutGoogle();
+    showToast('Signed out. Local trips remain on this device.');
+    render();
+  });
 
   const host = root.querySelector<HTMLElement>('[data-el="host"]')!;
   if (st.activeTab === 'instant') renderInstantSplitTab(host, showToast, copyText);
@@ -1043,6 +1093,7 @@ function render() {
 const urlParams = new URLSearchParams(window.location.search);
 const sharedPayPage = decodePayPageHash(window.location.hash);
 const liveRoomId = urlParams.get('live');
+const liveEditKey = urlParams.get('key') || undefined;
 
 if (sharedPayPage) {
   applyTheme();
@@ -1052,10 +1103,23 @@ if (sharedPayPage) {
 } else {
   subscribe(render);
   render();
+  void handleAuthCallback().then(async (user) => {
+    if (user) {
+      await hydrateFromGoogleAccount();
+      render();
+    }
+  });
   if (liveRoomId && isCloudSyncEnabled()) {
     const syncOnce = async () => {
       const remote = await fetchLiveTrip(liveRoomId);
-      if (remote) upsertCloudGroup({ ...remote.group, cloudId: liveRoomId });
+      if (remote) {
+        upsertCloudGroup({
+          ...remote.group,
+          cloudId: liveRoomId,
+          cloudEditKey: liveEditKey,
+          readOnly: !liveEditKey && !getAuthUser(),
+        });
+      }
     };
     void syncOnce();
     window.setInterval(() => {
