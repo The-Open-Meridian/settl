@@ -227,7 +227,12 @@ function renderEmptyOnboarding(host: HTMLElement) {
           </div>
           <div class="row" style="margin-top:4px">
             <button class="btn btn-primary" type="submit" style="flex:1">Start Splitting →</button>
-            <button class="btn" type="button" data-action="load-demo">Try Sample Trip</button>
+            <button class="btn" type="button" data-action="go-paylink">Just Make UPI QR</button>
+          </div>
+          <div style="text-align:center;padding-top:4px">
+            <button type="button" data-action="load-demo" style="font-size:0.8rem;color:var(--text-muted);text-decoration:underline">
+              Want to see how it works first? Preview a sample trip
+            </button>
           </div>
         </form>
       </section>
@@ -246,6 +251,7 @@ function renderEmptyOnboarding(host: HTMLElement) {
     }),
   );
 
+  host.querySelector('[data-action="go-paylink"]')?.addEventListener('click', () => setTab('paylink'));
   host.querySelector('[data-action="load-demo"]')?.addEventListener('click', () => loadDemoGroup());
 
   host.querySelector('#ob-form')?.addEventListener('submit', (e) => {
